@@ -1,0 +1,475 @@
+---
+title: "Random Forest Assignment" 
+author: "Richard Adejumola"
+date: "2026-03-23"
+output:
+      html_document:
+        toc: true
+        number_sections: true
+        code_folding: show 
+        keep_md: true
+---
+
+# Load relevant libraries
+```{r, include=FALSE}
+
+library(tidytext)
+library(tidyclust)
+library(ClusterR)
+library(klaR)
+library(GGally)
+library(knitr)
+library(gtsummary)
+library(devtools)
+library(ggmosaic)
+
+library(tidyverse)
+library(tidymodels)
+library(sjPlot)
+library(C50)
+library(ranger)
+library(finalfit)
+library(knitr)
+library(gtsummary)
+library(mlbench)
+library(vip)
+library(rsample)
+library(rpart.plot)
+library(tune)
+library(recipes)
+library(yardstick)
+library(parsnip)
+library(glmnet)
+library(themis)
+library(microbenchmark)
+library(reportRmd)
+
+library(plotly)
+library(psych)
+library(parallel)
+library(corrr)
+library(performance)
+library(utils)
+library(see)
+
+```
+
+
+# Research objective  
+
+- Using a  using a random forest model, we wish to predict diabetes diagnosis status 
+
+# Data preparation
+
+## Import and clean the data
+
+There were 22 predictors chosen from the variables available from the dataset. These predictors were classified as sociodemographic characteristics, physical health indices, health behaviors, comorbidities, and nutrition. 
+```{r}
+can_path_data <- read.csv("../data/can_path_data.csv")
+
+randomforest_data <- can_path_data %>% 
+      select(
+        #sociodemographic characteristics, 6
+        gender    = SDC_GENDER,
+        age       = SDC_AGE_CALC, 
+        marital   = SDC_MARITAL_STATUS,
+        education = SDC_EDU_LEVEL, 
+        income    = SDC_INCOME, 
+        employment  = WRK_EMPLOYMENT, 
+        
+        #physical health indices, 5
+        bmi = PM_BMI_SR,
+        weight = PM_WEIGHT_SR_AVG,
+        height = PM_STAND_HEIGHT_SR_AVG,
+        hip_circum = PM_HIP_SR_AVG, 
+        waist_circum = PM_WAIST_SR_AVG, 
+        
+        #comorbidities, 4
+        hypertension = DIS_HBP_EVER,
+        depression   = DIS_DEP_EVER, 
+        diabetes     = DIS_DIAB_EVER,
+        anxiety      = DIS_MH_ANXIETY_EVER,
+        
+        #health behaviors, 5
+        ever_drank_alcohol = ALC_EVER, 
+        ever_smoked_cigs = SMK_CIG_EVER,
+        sleep_time   = SLE_TIME, 
+        sendentary_time_wk     = PA_TOTAL_SIT_TIME,
+        exercise     = PA_TOTAL_SHORT,
+        
+        #nurition, 3
+        vegetables   = NUT_VEG_QTY,
+        fruits       = NUT_FRUITS_QTY,
+        juice        = NUT_JUICE_QTY,
+        
+      ) %>% 
+     mutate(
+      diabetes = case_when(
+        diabetes == 0 ~ 0,
+        diabetes == 1 ~ 2,
+        diabetes == 2 ~ 1
+      ),
+      hypertension = case_when(
+        hypertension == 0 ~ 0,
+        hypertension == 1 ~ 2,
+        hypertension == 2 ~ 1
+      ),
+      depression = case_when(
+        depression == 0 ~ 0,
+        depression == 1 ~ 2,
+        depression == 2 ~ 1
+      )) 
+  show_col_types = FALSE
+  
+```
+
+## Convert categorical variables into factors
+```{r}
+  randomforest_data$marital <- as.numeric(randomforest_data$marital)
+  randomforest_data$income <- as.numeric(randomforest_data$income)
+  randomforest_data$education <- as.numeric(randomforest_data$education)
+  randomforest_data$diabetes <- as.factor(randomforest_data$diabetes)
+  randomforest_data$depression <- as.numeric(randomforest_data$depression)
+  randomforest_data$hypertension <- as.numeric(randomforest_data$hypertension)
+ 
+  randomforest_data$gender <- as.numeric(randomforest_data$gender)
+  randomforest_data$employment <- as.numeric(randomforest_data$employment)
+  randomforest_data$ever_drank_alcohol <- as.numeric(randomforest_data$ever_drank_alcohol)
+  randomforest_data$ever_smoked_cigs <- as.numeric(randomforest_data$ever_smoked_cigs)
+  randomforest_data$anxiety <- as.numeric(randomforest_data$anxiety)
+  
+```
+
+## Listwise deletion of missing variables. 
+
+There is a high level of missingness among variables in the analysis dataset. We should consider missing data techniques such as multiple imputation. However, for the sake of practice, listwise deletion was applied. 
+```{r}
+rm_covsum(
+  data = randomforest_data, 
+  covs = c(
+    'bmi',#'weight','height',
+    'gender','age','marital','education','income','employment',
+    'hypertension','depression','diabetes','ever_drank_alcohol','ever_smoked_cigs',
+    'sleep_time',
+    'vegetables','fruits','juice','exercise')
+  )
+```
+
+## Drop obs with missing data and view summary of complete cases
+```{r}
+randomforest_data_no_miss <- drop_na(randomforest_data)
+
+rm_covsum(
+  data = randomforest_data_no_miss, 
+  covs = c(
+    'bmi',#'weight','height',
+    'gender','age','marital','education','income','employment',
+    'hypertension','depression','diabetes','ever_drank_alcohol','ever_smoked_cigs',
+    'sleep_time',
+    'vegetables','fruits','juice','exercise')
+  )
+```
+
+### Examine categorical variables for low sample sizes
+
+Some variables, such as anxiety, education, income, hypertension, and diabetes have levels with low sample sizes. 
+```{r}
+table(randomforest_data_no_miss$diabetes)
+table(randomforest_data_no_miss$marital)
+table(randomforest_data_no_miss$income)
+table(randomforest_data_no_miss$education)
+table(randomforest_data_no_miss$depression)
+table(randomforest_data_no_miss$hypertension)
+table(randomforest_data_no_miss$health_rate)
+table(randomforest_data_no_miss$gender)
+table(randomforest_data_no_miss$employment)
+table(randomforest_data_no_miss$ever_drank_alcohol)
+table(randomforest_data_no_miss$ever_smoked_cigs)
+table(randomforest_data_no_miss$anxiety)
+```
+
+### Merge levels of variables of categorical variables
+
+Levels of the aforementioned variables were merged to improve undersampling in levels of the aforementioned predictors.
+
+```{r}
+randomforest_data_no_miss <- randomforest_data_no_miss %>% 
+     mutate(
+      diabetes = case_when(
+        diabetes == 0 ~ 0,
+        diabetes == 1 ~ 1,
+        diabetes == 2 ~ 1
+      ),
+      hypertension = case_when(
+        hypertension == 0 ~ 0,
+        hypertension == 1 ~ 1,
+        hypertension == 2 ~ 1
+      ), 
+      depression = case_when(
+        depression == 0 ~ 0,
+        depression == 1 ~ 1,
+        depression == 2 ~ 1
+      ),
+      anxiety = case_when(
+        anxiety == 0 ~ 0,
+        anxiety == 1 ~ 1,
+        anxiety == 2 ~ 1
+      ),
+      education = case_when(
+        education == 1 ~ 0,
+        education == 2 ~ 1,
+        education == 3 ~ 1,
+        education == 4 ~ 2,
+        education == 5 ~ 3,
+        education == 6 ~ 4,
+        education == 7 ~ 5
+      ),
+      gender = case_when(
+        gender == 1 ~ 0,
+        gender == 2 ~ 1
+      ),
+      income = case_when(
+        income == 1 ~ 0,
+        income == 2 ~ 0,
+        income == 3 ~ 1,
+        income == 4 ~ 2,
+        income == 5 ~ 3,
+        income == 6 ~ 4,
+        income == 7 ~ 5,
+        income == 8 ~ 6
+      ),
+      marital = case_when(
+        marital == 1 ~ 0,
+        marital == 2 ~ 1,
+        marital == 3 ~ 2,
+        marital == 4 ~ 3,
+        marital == 5 ~ 3
+      )) 
+```
+
+### Numeric to factor conversion
+
+Converted the categorical variables to factor and labelled the levels for variables whose levels were known
+```{r}
+randomforest_data_no_miss$diabetes <- as.factor(randomforest_data_no_miss$diabetes)
+
+randomforest_data_no_miss$marital <- as.factor(randomforest_data_no_miss$marital)
+randomforest_data_no_miss$gender <- as.factor(randomforest_data_no_miss$gender)
+randomforest_data_no_miss$income <- as.factor(randomforest_data_no_miss$income)
+
+randomforest_data_no_miss$anxiety <- as.factor(randomforest_data_no_miss$anxiety)
+randomforest_data_no_miss$depression <- as.factor(randomforest_data_no_miss$depression)
+randomforest_data_no_miss$hypertension <- as.factor(randomforest_data_no_miss$hypertension)
+randomforest_data_no_miss$employment <- as.factor(randomforest_data_no_miss$employment)
+randomforest_data_no_miss$education <- as.factor(randomforest_data_no_miss$education)
+
+randomforest_data_no_miss$ever_drank_alcohol <- as.factor(randomforest_data_no_miss$ever_drank_alcohol)
+randomforest_data_no_miss$ever_smoked_cigs <- as.factor(randomforest_data_no_miss$ever_smoked_cigs)
+
+str(randomforest_data_no_miss)
+```
+
+
+```{r}
+table(randomforest_data_no_miss$diabetes)
+table(randomforest_data_no_miss$marital)
+table(randomforest_data_no_miss$income)
+table(randomforest_data_no_miss$education)
+table(randomforest_data_no_miss$depression)
+table(randomforest_data_no_miss$hypertension)
+
+table(randomforest_data_no_miss$gender)
+table(randomforest_data_no_miss$employment)
+table(randomforest_data_no_miss$ever_drank_alcohol)
+table(randomforest_data_no_miss$ever_smoked_cigs)
+table(randomforest_data_no_miss$anxiety)
+```
+
+
+
+## Data Splitting for cross-validation
+The final dataset was split into two for training and testing purposes. 
+```{r}
+
+set.seed(112358)
+
+randomforest_data_no_miss_split <- initial_validation_split(randomforest_data_no_miss, 
+                            strata = diabetes, 
+                            prop = c(0.50, 0.30))
+
+train_data <- training(randomforest_data_no_miss_split)
+table(train_data$diabetes)
+
+test_data  <- testing(randomforest_data_no_miss_split)
+table(test_data$diabetes)
+
+#validation_data  <- validation(randomforest_data_no_miss_split)
+#table(validation_data$diabetes)
+```
+
+# Statistical Analysis
+
+## Core detection
+We detect number of cores on computer to facilitate parallel processing
+```{r}
+cores <- parallel::detectCores()
+cores
+```
+
+### Random forest
+```{r}
+rf_model <- rand_forest(mtry = tune(), min_n = tune(), trees = 500) %>% 
+              set_engine("ranger", num.threads = cores) %>% 
+              set_mode("classification")
+```
+
+### Recipe
+```{r}
+diabetesrf_recipe <- 
+  recipe(diabetes ~ ., data = train_data) %>% 
+  step_zv(all_predictors()) # This function (Zero variance predictor) removes columns that have a single value. 
+```
+
+#### Workflow
+```{r}
+diabetes_workflow <- 
+        workflow() %>% 
+        add_model(rf_model) %>% 
+        add_recipe(diabetesrf_recipe)
+
+diabetes_workflow
+```
+
+### Fit a model on the training data
+```{r}
+set.seed(11235)
+
+folds <- vfold_cv(train_data, v = 10) 
+
+rf_grid <- grid_regular(
+              mtry(range = c(5, 20)),
+              min_n(range = c(5, 50)),
+              levels = 5  
+            )
+
+rf_grid
+
+
+diabetes_fit <- tune_grid(
+                diabetes_workflow,
+                resamples = folds,
+                grid = rf_grid, 
+                control = control_resamples(save_pred = TRUE, 
+                                                  verbose = FALSE))
+
+diabetes_fit
+```
+
+#### Plots of the random forest model
+Based on the plot below, we see that the best random forest model was achieved using min_n = 5 and mtry = 12. 
+```{r}
+diabetes_fit %>%
+  collect_metrics() %>%
+  filter(.metric == "accuracy") %>%
+  mutate(min_n = factor(min_n)) %>%
+  ggplot(aes(mtry, mean, color = min_n)) +
+  geom_line(alpha = 0.5, size = 1.5) +
+  geom_point() +
+  labs(y = "Accuracy")
+```
+
+### Collect the results
+```{r}
+rf_best <- 
+  diabetes_fit %>% 
+  select_best(metric = "accuracy")
+
+rf_best
+
+rf_auc_fit <- 
+  diabetes_fit %>% 
+  collect_predictions(parameters = rf_best) 
+```
+
+## Model evaluation 
+
+### Confusion Matrix
+Confusion matrix for all 5 of the folds. 
+```{r}
+conf_mat(rf_auc_fit, truth = diabetes,
+         estimate = .pred_class)
+```
+
+### Accuracy
+```{r}
+accuracy(rf_auc_fit, truth = diabetes,
+         estimate = .pred_class)
+```
+
+### Sensitivity
+```{r}
+sens(rf_auc_fit, truth = diabetes,
+         estimate = .pred_class)
+```
+
+### Specificity
+```{r}
+spec(rf_auc_fit, truth = diabetes,
+         estimate = .pred_class)
+```
+
+### F1 Score
+```{r}
+f_meas(rf_auc_fit, truth = diabetes,
+         estimate = .pred_class)
+```
+
+
+## Final model
+
+Using the `last_fit` function, we fit the model to the entire training set and evaluate it with the testing set.
+Based on the result of this model, we see that: 
+
+1. The most important classifiers of diabetes status are indices of physical health and comorbidities (including BMI, weight, and hypertension). 
+
+2. Sedentary time (hours spent at a chair) is the least important classifier of diabetes status. 
+
+3. The random forest model developed has a high accuracy (95%)
+```{r}
+final_model <- finalize_model(
+                  rf_model,
+                  rf_best
+                )
+
+final_model
+```
+
+### Variable Importance
+```{r}
+tree_prep <- prep(diabetesrf_recipe)
+
+final_model %>%
+  set_engine("ranger", importance = "permutation") %>%
+  fit(diabetes ~ .,
+    data = juice(tree_prep)) %>%
+  vip(geom = "point")
+```
+
+### Final Model Fit
+```{r}
+final_rf_workflow <- workflow() %>%
+                      add_recipe(diabetesrf_recipe) %>%
+                      add_model(final_model)
+
+final_results <- final_rf_workflow %>%
+                    last_fit(randomforest_data_no_miss_split)
+
+final_results %>%
+  collect_metrics()
+```
+
+## Session Info
+```{r}
+sessionInfo()
+```
+
